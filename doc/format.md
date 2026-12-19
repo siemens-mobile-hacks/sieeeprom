@@ -51,8 +51,9 @@ at 220000 (2 × 128 KiB).
 - The NSG layout puts entries in 32-byte slots, from the partition's end minus 64 downward. The next
   entry goes below the lowest slot the record uses.
 - The SG layout puts 16-byte entries from the end minus 16 downward.
-- A word between two states rounds to the earlier state, and the mount writes the rounded word back:
-  FUN_a0573020 (sieffs W2), written back at A0573640–A0573684.
+- A word between two states rounds to the state of the pair its highest cleared bit is in: a
+  program a cut stopped half way reads as the state it was going to (FFFFFF80 reads as FFFFFF00).
+  FUN_a0573020 (sieffs W2); the mount writes the rounded word back at A0573640–A0573684.
 - A word that is no state at all stops the mount with fatal 0x86 (A0573768).
 
 **S3. Ids.**
@@ -210,8 +211,9 @@ same way:
 4. It finishes a reclaim.
 5. It formats an EEFULL partition left without a header.
 
-Step 5 covers a cut between R3's header 00 and the new F0. The stock's counter in that case wasn't
-traced; the library uses the midpoint of the surviving counters.
+Step 5 covers a cut between R3's header 00 and the new F0. The stock's mount formats such a
+partition with the counter half way between the lowest and the highest formatted one (sieffs W2,
+`FFS_FormatBlockHeader`), and so does the library.
 
 The tests cut the power at every program and erase of an update, of a write that needs data units,
 of EELITE writes in both layouts, and of a reclaim. After every cut:
@@ -239,4 +241,4 @@ The /EL71 program was used read-only, so these names were not applied:
 | FUN_a04f0b94 | `memman_open_partition` | takes a FLASH_PARTS name and a mode, opens the partition (S1) |
 | FUN_a04f1480 | `memman_eelite_block_info` | an EELITE block's size and version; for SG the version is the last byte (S6) |
 | FUN_a04ee808 | `eelite_block_info_dispatch` | GetEELiteBlockInfo's source of size and version, by driver mode |
-| FUN_a0573020 | `FFS_RoundState` | rounds a state word to the earlier state (S2) |
+| FUN_a0573020 | `FFS_RoundState` | rounds a state word to the state of its pair (S2) |

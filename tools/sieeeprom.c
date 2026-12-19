@@ -12,8 +12,9 @@
  *
  * FILE is a fullflash, or - for the region alone on stdin. OFFSET and SIZE are hex; an address
  * from A0000000 is taken as its offset. FILE is never written: the writers copy it to COPY and
- * change the copy. get prints "version V size N" and the data in hex, or with --raw the data
- * alone. check exits 0 when the stock's mount would find nothing to do, 3 when it would repair
+ * change the copy. get prints "version V size N", " extended" for a version with metadata, and
+ * " at OFFSET" when the data is one run (its offset in FILE), then the data in hex; with --raw
+ * the data alone. check exits 0 when the stock's mount would find nothing to do, 3 when it would repair
  * something, 4 when it would stop.
  */
 #include <limits.h>
@@ -171,7 +172,7 @@ int main(int argc, char **argv) {
 	enum sieeeprom_kind kind = !strcmp(argv[5], "full") ? SIEEEPROM_EEFULL : SIEEEPROM_EELITE;
 	bool writes = !strcmp(cmd, "write") || !strcmp(cmd, "update") || !strcmp(cmd, "repair") ||
 	              !strcmp(cmd, "reclaim");
-	sieeeprom_flash fl = {NULL, size, NULL, r_read, r_program, writes ? r_erase : NULL};
+	sieeeprom_flash fl = {NULL, size, image + region_off, r_read, r_program, writes ? r_erase : NULL};
 	sieeeprom ee;
 	static uint8_t work[SIEEEPROM_WORK];
 	int ret = sieeeprom_open(&ee, &fl, kind);
@@ -201,7 +202,11 @@ int main(int argc, char **argv) {
 		if (raw) {
 			fwrite(buf, 1, r.data_len, stdout);
 		} else {
-			printf("version %u size %u%s\n", r.version, r.data_len, r.extended ? " extended" : "");
+			const uint8_t *flat = sieeeprom_flat(&ee, &r);
+			printf("version %u size %u%s", r.version, r.data_len, r.extended ? " extended" : "");
+			if (flat)
+				printf(" at %X", (unsigned)(flat - image));
+			printf("\n");
 			for (uint32_t i = 0; i < r.data_len; i++)
 				printf("%02x%s", buf[i], i % 32 == 31 || i + 1 == r.data_len ? "\n" : "");
 		}

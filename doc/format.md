@@ -128,8 +128,8 @@ check that the bytes it is about to program are erased. The library does, and re
 5. The state goes to C0 (valid).
 6. The old copy's state goes to 00 (obsolete).
 
-A state change is one 2-byte program of the word's low half. `sieeeprom_apply` follows this order,
-then reads everything back.
+A state change is one 2-byte program of the word's low half in the NSG layout, the whole word in
+the SG layout (W3). `sieeeprom_apply` follows this order, then reads everything back.
 
 **W2. Placement.** FFS_FindBlockWithSpace A05783FC is called at A0574850. The entry is then
 accounted (memman_account_eit_entry at A05748F0) and FFS_RecalculateBlockStatistics A05789C8 runs at
@@ -140,6 +140,35 @@ fatal 0x91 when even the restored state fails.
 The library places a record in the fullest partition that fits. It then runs the same statistics
 check with the record accounted. If that fails, it returns `SIEEEPROM_ERR_RECLAIM`, or
 `SIEEEPROM_ERR_NOSPC` when a reclaim couldn't help.
+
+**W3. The SG layout's programs** (the stock S75 v40 in pmb887x-emu, `--trace 'FLASH*'
+--trace-time`, 40 s from power-on, on a copy of its fullflash; FW89 doc/hw/eefull-write.md facts
+14-17). The S75's chips take buffered programs (0xE8) for everything; each record is:
+1. The entry's state word FFFFFFFC: the whole word, one 4-byte program.
+2. The 16-byte entry: FFFFFFFC, id − 5000, size, the data's offset in the partition (the data end).
+3. The state word FFFFFFF0.
+4. The data, packed at the data end, in pieces that end at the 64-byte write buffers. A record
+   starting or ending in the middle of a half-word programs the other byte of that half-word as
+   it is: 0x00 at 0x3FDEA0E, the last byte of the record before it, FF where it is erased.
+5. FFFFFFC0, then the old copy's FFFFFF00, each a 4-byte program.
+
+The library's SG writer does exactly this. Check: the 15 records the stock wrote in that run (EEFULL
+5261, 5335, 5336, 5012, 5168, 5262, 5430, 5278, 5274, 5342, 5015, 5070, 5138, 5039, 5075; the
+first four in partition 1, the rest in partition 0 once partition 1 was full), written in the same
+order by the library onto the original region, give the stock's 178 programs, address, length and
+bytes, and the same region (0 bytes differ). The same run on the Spansion variant
+(`siemens-s75+spansion`, the AMD command set) ends with the same EEFULL bytes but for two bytes of
+a time stamp inside 5335 and 5336.
+
+The S75 v40's own one in-place program (5261's first six bytes, 04 F0 FF 01 00 72 at 0x3FDCF3A,
+before its new copy) is R5's.
+
+**W4. The SGOLD S66** (the stock S66 v34 the same way, 40 s): the same layout and the same entry
+and state programs, but the data's first byte (the version) is programmed alone first, a 2-byte
+program of its half-word, then the rest of the record from the next byte on, in the same 64-byte
+pieces (at an even start the version's half-word is programmed again with the data). 14 records
+written by the library give the same region (0 bytes differ), but not the same programs: the
+library follows the S75 (W3), not the S66.
 
 ## R: reclaim (the stock's clean-up)
 

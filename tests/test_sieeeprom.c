@@ -176,6 +176,7 @@ struct oplog {
 	char op[64];
 	uint32_t off[64], len[64];
 	uint8_t first[64][2];
+	uint8_t bytes[64][64]; /* the first 64 bytes of each program */
 	unsigned n;
 };
 
@@ -188,6 +189,7 @@ static void log_op(void *arg, char op, uint32_t off, const uint8_t *src, uint32_
 		if (src) {
 			l->first[l->n][0] = src[0];
 			l->first[l->n][1] = src[1];
+			memcpy(l->bytes[l->n], src, len < 64 ? len : 64);
 		}
 		l->n++;
 	}
@@ -226,6 +228,70 @@ static void test_order(void) {
 	CHECK_INT(sieeeprom_plan_update(&e.ee, 5436, 0x12, v, 2, &p), 1);
 	CHECK_INT(sieeeprom_plan_update(&e.ee, 5436, 0x13, v, 2, &p), SIEEEPROM_ERR_RANGE);
 	CHECK_INT(sieeeprom_plan_update(&e.ee, 5437, 0, v, 2, &p), SIEEEPROM_ERR_NOTFOUND);
+	nor_free(&e.n);
+}
+
+/*
+ * The SG order (doc/format.md W3, the stock S75's trace): each state as the whole word (FC, the
+ * entry, F0), the data packed from an odd offset in pieces that end at the 64-byte write buffers,
+ * the neighbour bytes of the first and last half-word as they are, then C0 and the old copy's 00.
+ */
+static void test_order_sg(void) {
+	struct env e;
+	uint8_t data[28], three[2] = {7, 8};
+	struct oplog log = {0};
+
+	make(&e, SIEEEPROM_EEFULL, SIEEEPROM_SG, 2, true);
+	/* 16 + 3 + 29 + 28 ... : the next record's data starts at an odd offset, 3 bytes before a
+	 * 64-byte boundary. */
+	uint8_t pad[44];
+	fill_pattern(pad, sizeof(pad), 2);
+	CHECK_INT(sieeeprom_write(&e.ee, 5262, 1, three, sizeof(three), false), 0);
+	CHECK_INT(sieeeprom_write(&e.ee, 5263, 1, pad, sizeof(pad), false), 0);
+	fill_pattern(data, sizeof(data), 1);
+	CHECK_INT(sieeeprom_write(&e.ee, 5261, 4, data, sizeof(data), false), 0);
+	sieeeprom_rec old;
+	CHECK_INT(sieeeprom_find(&e.ee, 5261, &old), 0);
+	e.n.log = log_op;
+	e.n.log_arg = &log;
+	uint8_t v[2] = {0x34, 0x12};
+	sieeeprom_plan p;
+	CHECK_INT(sieeeprom_plan_update(&e.ee, 5261, 0x10, v, 2, &p), 0);
+	CHECK_INT(p.entry, old.entry - 16);
+	CHECK_INT(p.head_off, 16 + 3 + 45 + 29);
+	CHECK_INT(p.head_off % 64, 29);
+	CHECK_INT(sieeeprom_apply(&e.ee, &p), 0);
+	static const uint8_t fc[4] = {0xFC, 0xFF, 0xFF, 0xFF}, f0[4] = {0xF0, 0xFF, 0xFF, 0xFF},
+	                     c0[4] = {0xC0, 0xFF, 0xFF, 0xFF}, ob[4] = {0x00, 0xFF, 0xFF, 0xFF};
+	CHECK_INT(log.n, 6);
+	CHECK(log.off[0] == p.entry && log.len[0] == 4 && memcmp(log.bytes[0], fc, 4) == 0);
+	CHECK(log.off[1] == p.entry && log.len[1] == 16 && memcmp(log.bytes[1], fc, 4) == 0);
+	CHECK(log.off[2] == p.entry && log.len[2] == 4 && memcmp(log.bytes[2], f0, 4) == 0);
+	/* 29 bytes from 93 (odd): one piece 92-121, byte 92 (the last record's last) as it is. */
+	CHECK(log.off[3] == 92 && log.len[3] == 30);
+	CHECK(log.bytes[3][0] == e.n.mem[92] && log.bytes[3][1] == 4);
+	CHECK(log.bytes[3][1 + 0x11] == 0x34 && log.bytes[3][1 + 0x12] == 0x12);
+	CHECK(log.off[4] == p.entry && log.len[4] == 4 && memcmp(log.bytes[4], c0, 4) == 0);
+	CHECK(log.off[5] == old.entry && log.len[5] == 4 && memcmp(log.bytes[5], ob, 4) == 0);
+	data[0x10] = 0x34;
+	data[0x11] = 0x12;
+	CHECK(reads(&e, 5261, 4, data, sizeof(data)));
+	/* A record across a buffer boundary, ending at an odd offset: two pieces, the last byte's
+	 * neighbour FF. */
+	uint8_t big[0x50];
+	fill_pattern(big, sizeof(big), 5);
+	log.n = 0;
+	CHECK_INT(sieeeprom_plan_write(&e.ee, 5300, 1, big, sizeof(big), &p), 0);
+	CHECK_INT(p.head_off, 122);
+	CHECK_INT(sieeeprom_apply(&e.ee, &p), 0);
+	/* FC, the entry, F0, 122-127, 128-191, 192-203 (byte 203 erased: FF), C0; no old copy */
+	CHECK_INT(log.n, 7);
+	CHECK(log.off[3] == 122 && log.len[3] == 6 && log.off[4] == 128 && log.len[4] == 64);
+	CHECK(log.off[5] == 192 && log.len[5] == 12 && log.bytes[5][11] == 0xFF);
+	CHECK(log.off[6] == p.entry && log.len[6] == 4 && memcmp(log.bytes[6], c0, 4) == 0);
+	CHECK(reads(&e, 5300, 1, big, sizeof(big)));
+	CHECK_INT(e.n.violations, 0);
+	CHECK_INT(e.n.set_bits, 0);
 	nor_free(&e.n);
 }
 
@@ -621,6 +687,7 @@ int main(void) {
 	test_write_read(SIEEEPROM_EELITE, SIEEEPROM_SG);
 	test_external_tail();
 	test_order();
+	test_order_sg();
 	test_duplicates();
 	test_workload(SIEEEPROM_EEFULL, SIEEEPROM_NSG, 3000);
 	test_workload(SIEEEPROM_EEFULL, SIEEEPROM_SG, 3000);

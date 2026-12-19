@@ -8,6 +8,7 @@
 #define NSG_SLOT   32u
 #define SG_HEADER  16u
 #define SG_ENTRY   16u
+#define SG_BUFFER  64u    /* SG data is programmed in pieces within these (the stock's buffers) */
 #define HALF       16u    /* the A half of an NSG slot */
 #define UNIT       1024u  /* the data area's allocation unit (2^10, the geometry at A08BA1AC) */
 #define FULL_TAIL  0x200u /* EEFULL: a remainder up to this stays inline (1 KiB / 2) */

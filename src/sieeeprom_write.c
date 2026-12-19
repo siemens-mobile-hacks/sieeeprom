@@ -39,11 +39,12 @@ static int prog(sieeeprom *ee, uint32_t off, const uint8_t *src, uint32_t len) {
 	return 0;
 }
 
-/* A state into the low half of a state word: the high half stays FFFF (doc/format.md W1). */
+/* A state into the low half of a state word: the high half stays FFFF. NSG programs the half-word,
+ * SG the whole word with the high half FFFF (doc/format.md W1, W3). */
 static int state(sieeeprom *ee, uint32_t at, uint32_t st) {
-	uint8_t w[2] = {(uint8_t)st, (uint8_t)(st >> 8)};
+	uint8_t w[4] = {(uint8_t)st, (uint8_t)(st >> 8), 0xFF, 0xFF};
 
-	return prog(ee, at, w, 2);
+	return prog(ee, at, w, ee->layout == SIEEEPROM_SG ? 4 : 2);
 }
 
 static int erased(const sieeeprom *ee, uint32_t off, uint32_t len) {
@@ -279,8 +280,8 @@ static int program_plan(sieeeprom *ee, const sieeeprom_plan *p, int skip) {
 	uint8_t e[16];
 	int ret = 0;
 
-	if (p->head_units && !ee->work)
-		return SIEEEPROM_ERR_PARAM;
+	if (ee->layout != SIEEEPROM_SG && p->head_units && !ee->work)
+		return SIEEEPROM_ERR_PARAM; /* the NSG data units go through the work buffer */
 	put32(e, SIEEEPROM_ALLOC);
 	put32(e + 4, p->id);
 	put32(e + 8, p->size);
@@ -292,13 +293,14 @@ static int program_plan(sieeeprom *ee, const sieeeprom_plan *p, int skip) {
 	if (skip < 3 && (ret = state(ee, p->entry, SIEEEPROM_WRITING)) < 0)
 		return ret;
 	if (ee->layout == SIEEEPROM_SG) {
-		/* Packed byte after byte: a program of even bytes takes its neighbours as they are. */
+		/* Packed byte after byte, in pieces that end at the 64-byte write buffers; a neighbour
+		 * byte in the first or last half-word is programmed as it is (doc/format.md W3). */
 		uint32_t start = p->head_off & ~1u, end = (p->head_off + p->head_len + 1) & ~1u;
 		for (uint32_t off = start; off < end;) {
-			uint8_t buf[CHUNK];
-			uint32_t n = end - off < CHUNK ? end - off : CHUNK;
-			if (n > UNIT - off % UNIT)
-				n = UNIT - off % UNIT;
+			uint8_t buf[SG_BUFFER];
+			uint32_t n = SG_BUFFER - off % SG_BUFFER;
+			if (n > end - off)
+				n = end - off;
 			if ((ret = sieeeprom_rd(ee, off, buf, n)) < 0)
 				return ret;
 			uint32_t lo = off < p->head_off ? p->head_off - off : 0;

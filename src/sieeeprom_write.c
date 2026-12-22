@@ -272,6 +272,27 @@ static int verify(sieeeprom *ee, const sieeeprom_plan *p, const sieeeprom_plan *
 	return 0;
 }
 
+/* A data unit against the record's bytes, which are left in the work buffer: 1 written, 0 still
+ * erased, SIEEEPROM_ERR_DIRTY torn. A chip in object mode takes no second program of it. */
+static int unit_state(sieeeprom *ee, const sieeeprom_plan *p, uint32_t u) {
+	uint32_t n = p->head_len - u < UNIT ? p->head_len - u : UNIT;
+	bool same = true, blank = true;
+	int ret;
+
+	memset(ee->work, 0xFF, UNIT);
+	if ((ret = rec_bytes(ee, p, u, ee->work, n)) < 0)
+		return ret;
+	for (uint32_t at = 0; at < UNIT; at += CHUNK) {
+		uint8_t buf[CHUNK];
+		if ((ret = sieeeprom_rd(ee, p->head_off + u + at, buf, CHUNK)) < 0)
+			return ret;
+		same = same && !memcmp(buf, ee->work + at, CHUNK);
+		for (uint32_t i = 0; i < CHUNK; i++)
+			blank = blank && buf[i] == 0xFF;
+	}
+	return same ? 1 : blank ? 0 : SIEEEPROM_ERR_DIRTY;
+}
+
 /*
  * The stock's order (doc/format.md W1). skip: steps a cut already made (a move the mount
  * finishes, M3): 0 all, 3 from the data on.
@@ -312,10 +333,9 @@ static int program_plan(sieeeprom *ee, const sieeeprom_plan *p, int skip) {
 		}
 	} else {
 		for (uint32_t u = 0; u < p->head_units; u += UNIT) {
-			uint32_t n = p->head_len - u < UNIT ? p->head_len - u : UNIT;
-			memset(ee->work, 0xFF, UNIT);
-			if ((ret = rec_bytes(ee, p, u, ee->work, n)) < 0 ||
-			        (ret = prog(ee, p->head_off + u, ee->work, UNIT)) < 0)
+			if ((ret = unit_state(ee, p, u)) < 0)
+				return ret;
+			if (ret == 0 && (ret = prog(ee, p->head_off + u, ee->work, UNIT)) < 0)
 				return ret;
 		}
 		/* The A halves under the entry, the lowest first; FF where the tail doesn't reach. */
@@ -441,7 +461,8 @@ int sieeeprom_reclaim(sieeeprom *ee) {
 
 	if (ret < 0)
 		return ret;
-	if (ee->kind != SIEEEPROM_EEFULL || ee->nparts < 2 || !ee->fl->erase)
+	if (ee->kind != SIEEEPROM_EEFULL || ee->nparts < 2 || !ee->fl->erase ||
+	        (ee->layout != SIEEEPROM_SG && !ee->work))
 		return SIEEEPROM_ERR_PARAM;
 	int v = sieeeprom_victim(ee, SIEEEPROM_MAX_PARTS, 0, &best);
 	if (v < 0 || best < 0 || v == best)
@@ -493,6 +514,27 @@ static int delete_pending(sieeeprom *ee, uint32_t entry, uint32_t st) {
 	return state(ee, entry, SIEEEPROM_OBSOLETE);
 }
 
+/*
+ * The entry of a move with a torn data unit. The stock saves the block to a scratch block, erases
+ * it and writes it back without the torn data (doc/format.md M3). The library has no scratch
+ * block: it deletes the entry, and finish_reclaim copies the record again below it. Only when all
+ * that is left to move still fits, else nothing is changed and the stock can still finish it.
+ */
+static int abandon_move(sieeeprom *ee, unsigned v, unsigned dest) {
+	const struct sieeeprom_part *pt = &ee->part[dest];
+	uint32_t best = 0;
+
+	for (unsigned i = 0; i < ee->nparts; i++) {
+		const struct sieeeprom_part *q = &ee->part[i];
+		uint32_t free = q->next > q->data_end ? q->next - q->data_end : 0;
+		if (q->status == SIEEEPROM_PART_OK && free > best)
+			best = free;
+	}
+	if (ee->part[v].valid > best)
+		return SIEEEPROM_ERR_NOSPC;
+	return delete_pending(ee, pt->pending, pt->pending_state);
+}
+
 /* A move a cut stopped: the reclaim's first valid record into the entry left (M3). */
 static int finish_move(sieeeprom *ee, unsigned v, unsigned dest) {
 	const struct sieeeprom_part *pt = &ee->part[dest];
@@ -522,7 +564,15 @@ static int finish_move(sieeeprom *ee, unsigned v, unsigned dest) {
 	p.head_len = g.head_len;
 	p.head_units = g.head_units;
 	p.tail_len = g.tail_len;
-	return apply(ee, &p, pt->pending_state == SIEEEPROM_WRITING ? 3 : 0);
+	bool writing = pt->pending_state == SIEEEPROM_WRITING;
+	if (writing && ee->layout != SIEEEPROM_SG && p.head_units) {
+		if (!ee->work)
+			return SIEEEPROM_ERR_PARAM;
+		for (uint32_t u = 0; u < p.head_units; u += UNIT)
+			if ((ret = unit_state(ee, &p, u)) < 0)
+				return ret == SIEEEPROM_ERR_DIRTY ? abandon_move(ee, v, dest) : ret;
+	}
+	return apply(ee, &p, writing ? 3 : 0);
 }
 
 int sieeeprom_repair(sieeeprom *ee) {

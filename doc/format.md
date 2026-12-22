@@ -228,6 +228,12 @@ These are the stock mount's rules, from FFS_ScanAndMountPartition A0573218 (sief
   - If they are in a normal partition, the stock clears them as sieffs W5 describes.
   - If they are in the reclaiming partition, that is fatal 0xb4.
   - If an interrupted move left two records of different sizes, that is fatal 0xa4.
+- **M3. The interrupted move** (A0573B48–A0573F8C): the entry left at FC or F0 is taken as the copy
+  of the first valid record in the reclaiming partition, and the mount finishes it in place. A data
+  unit can be programmed only once, so before the units are copied on the NSG layout's flash the
+  mount calls FUN_a05727fc (call at A0573E80). That routine copies the destination's 256 KiB block
+  to the scratch block 0x3F00000, erases the destination and writes it back without the unfinished
+  data.
 - **The last check.** FFS_RecalculateBlockStatistics must pass, or the mount stops with fatal 0x97
   (sieffs W6).
 
@@ -236,7 +242,12 @@ These are the stock mount's rules, from FFS_ScanAndMountPartition A0573218 (sief
 same way:
 1. It writes the rounded states back.
 2. It obsoletes the later duplicate.
-3. It clears pending entries. In a reclaiming partition it finishes the interrupted move instead.
+3. It clears pending entries. While a partition is being reclaimed it finishes the interrupted
+   move instead (M3), without the stock's scratch block, which is outside the region:
+   - data units that already read right are kept, erased ones are programmed;
+   - with a torn unit the entry is deleted (states 30, 00) and the record is copied again below it.
+     When what is left to move no longer fits then, `sieeeprom_repair` returns
+     `SIEEEPROM_ERR_NOSPC` and leaves the move as it was: every block still reads.
 4. It finishes a reclaim.
 5. It formats an EEFULL partition left without a header.
 
@@ -245,7 +256,8 @@ partition with the counter half way between the lowest and the highest formatted
 `FFS_FormatBlockHeader`), and so does the library.
 
 The tests cut the power at every program and erase of an update, of a write that needs data units,
-of EELITE writes in both layouts, and of a reclaim. After every cut:
+of EELITE writes in both layouts, and of reclaims with inline records and with data units; for the
+reclaims also at every operation of the repair that follows. After every cut:
 - the stock's mount would not stop;
 - the block reads as either its old or its new value;
 - `sieeeprom_repair` leaves a region that checks clean, with the same value;
@@ -271,3 +283,4 @@ The /EL71 program was used read-only, so these names were not applied:
 | FUN_a04f1480 | `memman_eelite_block_info` | an EELITE block's size and version; for SG the version is the last byte (S6) |
 | FUN_a04ee808 | `eelite_block_info_dispatch` | GetEELiteBlockInfo's source of size and version, by driver mode |
 | FUN_a0573020 | `FFS_RoundState` | rounds a state word to the state of its pair (S2) |
+| FUN_a05727fc | `FFS_RewriteBlockWithoutRange` | saves the block to 0x3F00000, erases it and writes it back without a range (M3) |

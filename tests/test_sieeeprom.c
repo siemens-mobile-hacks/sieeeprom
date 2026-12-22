@@ -397,6 +397,40 @@ static int op_reclaim(struct env *e, const uint8_t *nv, uint32_t len) {
 	return sieeeprom_reclaim(&e->ee);
 }
 
+/* A second cut at every operation of the repair after a cut: the block stays readable, and a repair
+ * after it ends clean. */
+static unsigned recut_test(const char *name, const struct env *cut, uint32_t id, uint8_t ver,
+        const uint8_t *val, uint32_t len) {
+	uint32_t size = cut->n.fl.size;
+	unsigned bad = 0;
+
+	for (long j = 0; bad < 3; j++) {
+		struct env e = *cut;
+		nor_init(&e.n, size, cut->n.elka, true);
+		nor_load(&e.n, cut->n.mem, size);
+		memcpy(e.n.unit_mode, cut->n.unit_mode, size / 1024);
+		CHECK_INT(reopen(&e), 0);
+		nor_cut_after(&e.n, j, (uint32_t)j + 77);
+		(void)sieeeprom_repair(&e.ee);
+		bool was_cut = e.n.cut;
+		nor_power_on(&e.n);
+		CHECK_INT(reopen(&e), 0);
+		bool kept = reads(&e, id, ver, val, len);
+		int rep = sieeeprom_repair(&e.ee);
+		CHECK_INT(reopen(&e), 0);
+		int chk = sieeeprom_check(&e.ee);
+		if (!kept || rep || chk || !reads(&e, id, ver, val, len) || e.n.violations) {
+			fprintf(stderr, "%s: repair cut %ld: kept %d repair %d check %d %s\n", name, j, kept, rep,
+			        chk, e.n.violation ? e.n.violation : "");
+			bad++;
+		}
+		nor_free(&e.n);
+		if (!was_cut)
+			break;
+	}
+	return bad;
+}
+
 static void cut_test(const char *name, struct env *proto, uint32_t id, const uint8_t *oldv,
         uint32_t oldlen, uint8_t oldver, const uint8_t *newv, uint32_t newlen, uint8_t newver,
         op_fn op) {
@@ -428,6 +462,8 @@ static void cut_test(const char *name, struct env *proto, uint32_t id, const uin
 			fprintf(stderr, "%s: cut %ld: check %d old %d new %d\n", name, k, chk, is_old, is_new);
 			bad++;
 		}
+		if (op == op_reclaim)
+			bad += recut_test(name, &e, id, oldver, oldv, oldlen);
 		int rep = sieeeprom_repair(&e.ee);
 		CHECK_INT(reopen(&e), 0);
 		int chk2 = sieeeprom_check(&e.ee);
@@ -490,6 +526,24 @@ static void test_cuts(void) {
 	cut_test("nsg reclaim", &e, 5436, oldv, 20, 1, oldv, 20, 1, op_reclaim);
 	nor_free(&e.n);
 
+	/* A reclaim that moves whole data units. */
+	make(&e, SIEEEPROM_EEFULL, SIEEEPROM_NSG, 2, true);
+	fill_pattern(oldv, 2900, 3);
+	CHECK_INT(sieeeprom_write(&e.ee, 5436, 1, oldv, 2900, false), 0);
+	for (unsigned k = 0; k < 700; k++) {
+		fill_pattern(fillb, 300, k);
+		if (sieeeprom_write(&e.ee, 5100 + k % 7, 0, fillb, 300, false) != 0)
+			break;
+	}
+	CHECK_INT(sieeeprom_check(&e.ee), 0);
+	cut_test("nsg reclaim units", &e, 5436, oldv, 2900, 1, oldv, 2900, 1, op_reclaim);
+	/* Without a work buffer the reclaim is refused before it marks the partition. */
+	e.ee.work = NULL;
+	CHECK_INT(sieeeprom_reclaim(&e.ee), SIEEEPROM_ERR_PARAM);
+	CHECK_INT(reopen(&e), 0);
+	CHECK_INT(sieeeprom_check(&e.ee), 0);
+	nor_free(&e.n);
+
 	/* ELKA EELITE: an inline block replaced by one with a whole 1 KiB unit and a 6-byte tail. */
 	make(&e, SIEEEPROM_EELITE, SIEEEPROM_NSG, 1, true);
 	CHECK_INT(sieeeprom_write(&e.ee, 67, 1, oldv, 16, false), 0);
@@ -499,6 +553,78 @@ static void test_cuts(void) {
 	CHECK_INT(sieeeprom_write(&e.ee, 67, 1, oldv, 15, false), 0);
 	cut_test("sg eelite", &e, 67, oldv, 15, 1, newv, 1029, 2, op_lite);
 	nor_free(&e.n);
+}
+
+/* A torn data unit in a move when the other partition has no room for a second copy: the repair
+ * refuses and changes nothing. */
+static void test_torn_no_room(void) {
+	struct env e;
+	static uint8_t val[2900], before[2 * SIEEEPROM_NSG_PART];
+	unsigned blocks = 0, refused = 0;
+
+	make(&e, SIEEEPROM_EEFULL, SIEEEPROM_NSG, 2, true);
+	for (unsigned k = 0; k < 4; k++) {
+		fill_pattern(val, sizeof(val), k);
+		CHECK_INT(sieeeprom_write(&e.ee, 5001, 0, val, sizeof(val), false), 0);
+	}
+	for (;; blocks++) {
+		fill_pattern(val, sizeof(val), blocks);
+		if (sieeeprom_write(&e.ee, 5100 + blocks, 0, val, sizeof(val), false) != 0)
+			break;
+	}
+	CHECK(blocks > 20);
+	memcpy(before, e.n.mem, sizeof(before));
+	for (long k = 4; k < 8; k++) {
+		struct env c = e;
+		nor_init(&c.n, sizeof(before), true, true);
+		nor_load(&c.n, before, sizeof(before));
+		CHECK_INT(reopen(&c), 0);
+		nor_cut_after(&c.n, k, (uint32_t)k);
+		CHECK(sieeeprom_reclaim(&c.ee) < 0);
+		nor_power_on(&c.n);
+		CHECK_INT(reopen(&c), 0);
+		unsigned programs = (unsigned)c.n.programs;
+		int ret = sieeeprom_repair(&c.ee);
+		if (ret == SIEEEPROM_ERR_NOSPC) {
+			refused++;
+			CHECK_INT(c.n.programs, programs);
+		} else {
+			CHECK_INT(ret, 0);
+		}
+		CHECK_INT(reopen(&c), 0);
+		for (unsigned i = 0; i < blocks; i++) {
+			fill_pattern(val, sizeof(val), i);
+			CHECK(reads(&c, 5100 + i, 0, val, sizeof(val)));
+		}
+		CHECK_INT(c.n.violations, 0);
+		nor_free(&c.n);
+	}
+	CHECK(refused > 0);
+	nor_free(&e.n);
+}
+
+/* A size whose rounding wraps is damage, in every layout. */
+static void test_huge_size(void) {
+	static const uint32_t sizes[] = {0xFFFFFFFF, 0xFFFFFFFD, 0xFFFFFE01, 0x80000000, 0x40001};
+
+	for (unsigned l = 0; l < 4; l++) {
+		struct env e;
+		enum sieeeprom_kind kind = l & 1 ? SIEEEPROM_EEFULL : SIEEEPROM_EELITE;
+		uint32_t id = kind == SIEEEPROM_EEFULL ? 5436 : 67;
+		uint8_t v[20] = {1};
+		sieeeprom_rec r;
+		make(&e, kind, l & 2 ? SIEEEPROM_SG : SIEEEPROM_NSG, kind == SIEEEPROM_EEFULL ? 2 : 1, true);
+		CHECK_INT(sieeeprom_write(&e.ee, id, 1, v, sizeof(v), false), 0);
+		CHECK_INT(sieeeprom_find(&e.ee, id, &r), 0);
+		for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+			put32(e.n.mem + r.entry + 8, sizes[i]);
+			sieeeprom_rec x;
+			CHECK_INT(reopen(&e), 0);
+			CHECK_INT(sieeeprom_check(&e.ee), SIEEEPROM_ERR_CORRUPT);
+			CHECK(sieeeprom_find(&e.ee, id, &x) < 0);
+		}
+		nor_free(&e.n);
+	}
 }
 
 /* Two valid copies (a cut between W1 steps 5 and 6): the stock keeps the first its mount finds,
@@ -692,6 +818,8 @@ int main(void) {
 	test_workload(SIEEEPROM_EEFULL, SIEEEPROM_NSG, 3000);
 	test_workload(SIEEEPROM_EEFULL, SIEEEPROM_SG, 3000);
 	test_cuts();
+	test_torn_no_room();
+	test_huge_size();
 	printf("test_sieeeprom: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }

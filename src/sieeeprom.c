@@ -166,6 +166,10 @@ static int walk_nsg(const sieeeprom *ee, unsigned part,
 			return SIEEEPROM_ERR_CORRUPT;
 		}
 		uint32_t size = st == SIEEEPROM_ALLOC ? 0 : u32(e + 8), off = u32(e + 12);
+		if (size > ee->part_size) { /* the unit rounding in sieeeprom_geom would wrap */
+			*next = at;
+			return SIEEEPROM_ERR_CORRUPT;
+		}
 		struct geom g;
 		sieeeprom_geom(ee, size, &g);
 		int32_t low = at - (int32_t)(2 * g.pad);
@@ -204,6 +208,10 @@ static int walk_sg(const sieeeprom *ee, unsigned part, int (*fn)(void *arg, cons
 			return SIEEEPROM_ERR_CORRUPT;
 		}
 		uint32_t size = st == SIEEEPROM_ALLOC ? 0 : u32(e + 8), off = u32(e + 12);
+		if (size > ee->part_size) { /* the unit rounding in sieeeprom_geom would wrap */
+			*next = at;
+			return SIEEEPROM_ERR_CORRUPT;
+		}
 		struct geom g;
 		sieeeprom_geom(ee, size, &g);
 		if (g.head_units &&

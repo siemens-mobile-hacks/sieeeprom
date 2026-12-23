@@ -208,7 +208,8 @@ int sieeeprom_plan_update(const sieeeprom *ee, uint32_t id, uint32_t pos, const 
 		return ret;
 	if ((ret = sieeeprom_find(ee, id, &old)) < 0)
 		return ret;
-	if (!src || !len)
+	/* Where such a block's data starts is not established (doc/format.md S6). */
+	if (!src || !len || old.extended)
 		return SIEEEPROM_ERR_PARAM;
 	if (pos > old.data_len || len > old.data_len - pos)
 		return SIEEEPROM_ERR_RANGE;

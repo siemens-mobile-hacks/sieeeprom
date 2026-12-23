@@ -52,9 +52,8 @@ The stock's order, power-cut safe at every step:
   needs a reclaim returns `SIEEEPROM_ERR_RECLAIM`.
 - **`sieeeprom_repair` erases an EEFULL partition that has no valid header, whatever it holds.** The
   stock's mount does the same. Look at the region first if a header may be damaged.
-- **Don't update a block whose record has `extended` set** (a version with bit 7). `sieeeprom_write`
-  refuses such versions, but `sieeeprom_update` doesn't check
-  ([doc/format.md](doc/format.md), S6).
+- **A block with an extended version (bit 7) can't be written or updated:** both return
+  `SIEEEPROM_ERR_PARAM` ([doc/format.md](doc/format.md), S6).
 - **The ranges a plan programs,** for a write guard:
 
   | Range | NSG layout | SG layout |

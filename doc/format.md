@@ -108,10 +108,8 @@ one, and where the metadata sits is not established:
 - EELITE: GetEELiteBlockInfo A04EE8E0 reports `size − 5` and `version − 0x80` when the version is
   0x80 or more. sieeeprom reports that size and takes the data from byte 0.
 
-**Such blocks must not be written.** `sieeeprom_write` and `sieeeprom_plan_write` refuse the version
-(`SIEEEPROM_ERR_PARAM`). `sieeeprom_update` and `sieeeprom_plan_update` do **not** check it and
-would patch at an unproven offset: before an update, the caller must check that `extended` in the
-record `sieeeprom_find` gives is false.
+**Such blocks must not be written.** `sieeeprom_write` and `sieeeprom_plan_write` refuse the version,
+`sieeeprom_update` and `sieeeprom_plan_update` a record that has it (`SIEEEPROM_ERR_PARAM`).
 
 **S7. Data placement.**
 - NSG: data units are filled upward from the partition's start. The data end only grows until the

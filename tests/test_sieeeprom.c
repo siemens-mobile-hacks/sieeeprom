@@ -231,6 +231,32 @@ static void test_order(void) {
 	nor_free(&e.n);
 }
 
+/* A record with an extended version, which only another writer can make, isn't updated. */
+static void test_extended(enum sieeeprom_kind kind, enum sieeeprom_layout layout) {
+	struct env e;
+	uint8_t data[20], v[2] = {0x34, 0x12};
+	uint32_t id = kind == SIEEEPROM_EEFULL ? 5436 : 67;
+	sieeeprom_rec r;
+	sieeeprom_plan p;
+
+	make(&e, kind, layout, kind == SIEEEPROM_EEFULL ? 2 : 1, true);
+	fill_pattern(data, sizeof(data), 1);
+	CHECK_INT(sieeeprom_write(&e.ee, id, 0x81, data, sizeof(data), false), SIEEEPROM_ERR_PARAM);
+	CHECK_INT(sieeeprom_plan_write(&e.ee, id, 1, data, sizeof(data), &p), 0);
+	if (kind == SIEEEPROM_EEFULL)
+		p.prefix[0] = 0x81;
+	else if (layout == SIEEEPROM_SG)
+		p.suffix[0] = 0x81;
+	else
+		p.id = (p.id & 0xFFFFFFu) | 0x81u << 24;
+	CHECK_INT(sieeeprom_apply(&e.ee, &p), 0);
+	CHECK_INT(sieeeprom_find(&e.ee, id, &r), 0);
+	CHECK(r.extended);
+	CHECK_INT(sieeeprom_plan_update(&e.ee, id, 0, v, 2, &p), SIEEEPROM_ERR_PARAM);
+	CHECK_INT(sieeeprom_update(&e.ee, id, 0, v, 2, true), SIEEEPROM_ERR_PARAM);
+	nor_free(&e.n);
+}
+
 /*
  * The SG order (doc/format.md W3, the stock S75's trace): each state as the whole word (FC, the
  * entry, F0), the data packed from an odd offset in pieces that end at the 64-byte write buffers,
@@ -812,6 +838,10 @@ int main(void) {
 	test_write_read(SIEEEPROM_EEFULL, SIEEEPROM_SG);
 	test_write_read(SIEEEPROM_EELITE, SIEEEPROM_SG);
 	test_external_tail();
+	for (int layout = SIEEEPROM_NSG; layout <= SIEEEPROM_SG; layout++) {
+		test_extended(SIEEEPROM_EEFULL, (enum sieeeprom_layout)layout);
+		test_extended(SIEEEPROM_EELITE, (enum sieeeprom_layout)layout);
+	}
 	test_order();
 	test_order_sg();
 	test_duplicates();

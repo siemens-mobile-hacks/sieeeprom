@@ -235,7 +235,8 @@ int sieeeprom_plan_write(const sieeeprom *ee, uint32_t id, uint8_t version, cons
 
 /* len bytes at pos of block id's data, the rest of the block as it is. As plan_write, and 1
  * when the block holds those bytes already (nothing to write), SIEEEPROM_ERR_NOTFOUND,
- * SIEEEPROM_ERR_RANGE. src must stay valid until sieeeprom_apply(). */
+ * SIEEEPROM_ERR_RANGE; SIEEEPROM_ERR_PARAM also for a record with extended set (doc/format.md S6).
+ * src must stay valid until sieeeprom_apply(). */
 int sieeeprom_plan_update(const sieeeprom *ee, uint32_t id, uint32_t pos, const void *src,
         uint32_t len, sieeeprom_plan *p);
 

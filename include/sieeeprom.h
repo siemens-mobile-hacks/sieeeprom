@@ -53,7 +53,7 @@ enum sieeeprom_layout {
 #define SIEEEPROM_FULL_BASE 5000u /* EEFULL ids are stored less this */
 #define SIEEEPROM_NO_ENTRY  0xFFFFFFFFu
 
-/* Entry and header states (doc/format.md S3); every change clears bits. */
+/* Entry and header states (doc/format.md S2); every change clears bits. */
 #define SIEEEPROM_FREE     0xFFFFFFFFu
 #define SIEEEPROM_ALLOC    0xFFFFFFFCu
 #define SIEEEPROM_WRITING  0xFFFFFFF0u

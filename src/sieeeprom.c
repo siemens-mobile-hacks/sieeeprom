@@ -39,7 +39,7 @@ int sieeeprom_rd(const sieeeprom *ee, uint32_t off, void *buf, uint32_t len) {
 	return fl->read(fl->ctx, off, buf, len) < 0 ? SIEEEPROM_ERR_IO : 0;
 }
 
-/* The state of the pair the highest cleared bit is in (doc/format.md S3, FUN_a0573020). */
+/* The state of the pair the highest cleared bit is in (doc/format.md S2, FUN_a0573020). */
 uint32_t sieeeprom_round(uint32_t raw) {
 	int h = 31;
 

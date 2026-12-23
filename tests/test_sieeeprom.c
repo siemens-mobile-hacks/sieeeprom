@@ -628,7 +628,7 @@ static void test_huge_size(void) {
 }
 
 /* Two valid copies (a cut between W1 steps 5 and 6): the stock keeps the first its mount finds,
- * the older one above in the same partition (doc/format.md M2); repair obsoletes the other. */
+ * the older one above in the same partition (doc/format.md M1); repair obsoletes the other. */
 static void test_duplicates(void) {
 	struct env e;
 	uint8_t a[20], b[20];

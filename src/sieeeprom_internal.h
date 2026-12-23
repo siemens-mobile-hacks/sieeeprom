@@ -15,7 +15,7 @@
 #define LITE_TAIL  16u    /* ELKA EELITE: records up to 16 bytes are inline (2^4) */
 #define STATE_MASK 0xAAAAAAAAu
 
-/* Where a record of a given size lies (doc/format.md S5). */
+/* Where a record of a given size lies (doc/format.md S4, S5). */
 struct geom {
 	uint32_t head_len;   /* record bytes in the data area */
 	uint32_t head_units; /* bytes the data area gives it */

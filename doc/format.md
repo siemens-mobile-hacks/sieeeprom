@@ -2,13 +2,13 @@
 
 Siemens SGOLD and SGOLD2 phones keep their calibration and settings in two flash regions: EELITE
 (one partition) and EEFULL (two partitions, one kept free for reclaims). Both use the record layer
-and state machine of the stock's flash file system, which `sieffs` documents in its
-`doc/stock-ffs.md` (cited below as *sieffs F1–F5, W1–W6, B1–B4, M2*). This page lists what the
-EEPROM regions add, each fact with its source:
+and state machine of the stock's flash file system, which the `sieffs` library documents in its
+`doc/stock-ffs.md` (cited below as *sieffs F1, W1, B4* and so on). This page lists what the EEPROM
+regions add and what sieeeprom does with it. The facts come from:
 
-- Ghidra addresses in the EL71 v45 firmware.
-- Surveys of fullflash dumps, read only.
-- Flash traces of the stock firmware in the pmb887x emulator, on copies of an E71 v45 fullflash.
+- Ghidra addresses in the EL71 v45 firmware;
+- surveys of fullflash dumps, read only;
+- flash traces of the stock firmware in the pmb887x emulator, on copies of fullflashes.
 
 None of it is transcribed code. The fullflashes are not in this repository.
 
@@ -19,9 +19,8 @@ Two layouts exist:
 | `NSG` (ELKA and NSG flash) | EL71, E71, S68, C81, M81 | 256 KiB | last 32 bytes | 32-byte slots, downward | 1 KiB units upward, tails inline in the slots |
 | `SG` | S75, SL75, C75, S66 (SGOLD) | 128 KiB | first 16 bytes | 16-byte entries, downward | packed upward from offset 16 |
 
-The SGOLD S65/S66 EEPROM uses the SG layout, the same one as the SGOLD2 non-ELKA phones, so the
-library covers it without a separate format. The S66 v34 has EELITE at FE0000 (128 KiB) and EEFULL
-at 220000 (2 × 128 KiB).
+The SGOLD S65/S66 EEPROM uses the same SG layout as the SGOLD2 non-ELKA phones. The S66 v34 has
+EELITE at FE0000 (128 KiB) and EEFULL at 220000 (2 × 128 KiB).
 
 ## S: what is on the flash
 
@@ -36,16 +35,18 @@ at 220000 (2 × 128 KiB).
   - `name[8]`
   - a u16 counter at +8 (the erase count, see R3)
   - a zero u16 at +10
-  - the state word at +12: F0 means formatted, C0 means reclaiming
+  - the state word at +12: FFFFFFF0 means formatted, FFFFFFC0 means reclaiming
   - 16 bytes of FF
-- The SG header is the same 16 bytes at the start of the partition.
-- Source: sieffs F1 and every dump surveyed. The two EEFULL headers' counters differ by 1 on every
-  dump (for example 0xAD/0xAC on the E71, 0x51/0x50 on the S75).
+- The SG header is the first 16 of these bytes, at the start of the partition.
+- Source: sieffs F1 and every dump surveyed. The two EEFULL headers' counters differ by 1 on most
+  dumps (for example 0xAD/0xAC on an E71, 0x51/0x50 on an S75), but not always: an EL71 v41 image
+  has 0 in both.
 
 **S2. Entries and states.**
-- Each entry starts with these words: state, id word, size, and (in the NSG layout) +12.
+- Each entry starts with four words: state, id word, size, and +12.
 - In the NSG layout +12 is the record's data offset for an external record, or the partition's data
-  end at the time of writing for an inline one.
+  end at the time of writing for an inline one. In the SG layout it is the data's offset in the
+  partition.
 - The states are FFFFFFFF free, FFFFFFFC allocated, FFFFFFF0 writing, FFFFFFC0 valid, FFFFFF00
   obsolete.
 - The NSG layout puts entries in 32-byte slots, from the partition's end minus 64 downward. The next
@@ -89,19 +90,28 @@ EL71, S68, C81 and M81, both regions each.
   under the entry, the 16 before them in the slot under that, and so on.
 - The lowest run is right-justified in its slot.
 
-This is the bug FW89 had: it read an external record as one contiguous run from +12. Every EEFULL
-block that has both a head and a tail read wrong. On the E71 these are 3309, 16385 and 2334 bytes.
-`tests/test_sieeeprom.c` builds such a record by hand (test_external_tail) and reads it back.
+**An external record is not one contiguous run from +12.** Reading it that way gives wrong data for
+every EEFULL block that has both a head and a tail (on the E71, the blocks of 3309, 16385 and 2334
+bytes). `tests/test_sieeeprom.c` builds such a record by hand (`test_external_tail`) and reads it
+back.
 
 **S6. Payloads.**
-- EEFULL in both layouts: the record's first byte is the block's version. When the version has bit 7
-  set and is not FF, 6 bytes of metadata follow it (pmb887x-bsp `unit/eeprom.c`). No dump has such a
-  version.
+- EEFULL in both layouts: the record's first byte is the block's version.
 - NSG EELITE: the version is `aux` (S3).
 - SG EELITE: the version is the record's last byte (FUN_a04f1480).
-- GetEELiteBlockInfo A04EE8E0 reports `size − 5` and `version − 0x80` when the version is 0x80 or
-  more. Where those 5 bytes sit is not established. The library reports the stock's size and refuses
-  to write such versions.
+
+*Extended versions.* A version with bit 7 set (for EEFULL: and not FF) carries metadata. No dump has
+one, and where the metadata sits is not established:
+- EEFULL: pmb887x-bsp (`unit/eeprom.c`) and sieeeprom both take 6 bytes off the size, the version
+  byte included. They disagree on the data's start: the bsp puts it right after the version byte,
+  sieeeprom at byte 6.
+- EELITE: GetEELiteBlockInfo A04EE8E0 reports `size − 5` and `version − 0x80` when the version is
+  0x80 or more. sieeeprom reports that size and takes the data from byte 0.
+
+**Such blocks must not be written.** `sieeeprom_write` and `sieeeprom_plan_write` refuse the version
+(`SIEEEPROM_ERR_PARAM`). `sieeeprom_update` and `sieeeprom_plan_update` do **not** check it and
+would patch at an unproven offset: before an update, the caller must check that `extended` in the
+record `sieeeprom_find` gives is false.
 
 **S7. Data placement.**
 - NSG: data units are filled upward from the partition's start. The data end only grows until the
@@ -117,9 +127,9 @@ check that the bytes it is about to program are erased. The library does, and re
 
 ## W: writing a block
 
-**W1. Order** (sieffs W1; FW89 doc/hw/eefull-write.md facts 1–10; this page's traces):
+**W1. Order** (sieffs W1; FW89 `doc/hw/eefull-write.md` facts 1–10; this page's traces):
 1. The new entry's state goes to FC (allocated).
-2. The entry's id, size and +12 words are programmed.
+2. The 16-byte entry is programmed: the state FC again, the id word, the size and +12.
 3. The state goes to F0 (being written).
 4. The data is programmed. In the NSG layout:
    - each data unit is one buffered program of the whole 1024 bytes (`buffered program 512 words` in
@@ -138,12 +148,13 @@ goes to GC (A05755FC; FFS_SelectGcBlock A0578478 is called at A0575608). The wri
 fatal 0x91 when even the restored state fails.
 
 The library places a record in the fullest partition that fits. It then runs the same statistics
-check with the record accounted. If that fails, it returns `SIEEEPROM_ERR_RECLAIM`, or
-`SIEEEPROM_ERR_NOSPC` when a reclaim couldn't help.
+check with the record accounted (M4). If no partition fits or the check fails, it returns
+`SIEEEPROM_ERR_RECLAIM`, or `SIEEEPROM_ERR_NOSPC` when a reclaim couldn't help: EELITE, a single
+partition, or no obsolete record to free.
 
-**W3. The SG layout's programs** (the stock S75 v40 in pmb887x-emu, `--trace 'FLASH*'
---trace-time`, 40 s from power-on, on a copy of its fullflash; FW89 doc/hw/eefull-write.md facts
-14-17). The S75's chips take buffered programs (0xE8) for everything; each record is:
+**W3. The SG layout's programs.** Traced on the stock S75 v40 in pmb887x-emu (`--trace 'FLASH*'
+--trace-time`, 40 s from power-on, on a copy of its fullflash; FW89 `doc/hw/eefull-write.md` facts
+14–17). The S75's chips take buffered programs (0xE8) for everything. Each record is:
 1. The entry's state word FFFFFFFC: the whole word, one 4-byte program.
 2. The 16-byte entry: FFFFFFFC, id − 5000, size, the data's offset in the partition (the data end).
 3. The state word FFFFFFF0.
@@ -160,38 +171,37 @@ bytes, and the same region (0 bytes differ). The same run on the Spansion varian
 (`siemens-s75+spansion`, the AMD command set) ends with the same EEFULL bytes but for two bytes of
 a time stamp inside 5335 and 5336.
 
-The S75 v40's own one in-place program (5261's first six bytes, 04 F0 FF 01 00 72 at 0x3FDCF3A,
-before its new copy) is R5's.
+The S75 v40's one in-place program in that run (5261's first six bytes, 04 F0 FF 01 00 72 at
+0x3FDCF3A, before its new copy) is the case of R5.
 
-**W4. The SGOLD S66** (the stock S66 v34 the same way, 40 s): the same layout and the same entry
-and state programs, but the data's first byte (the version) is programmed alone first, a 2-byte
-program of its half-word, then the rest of the record from the next byte on, in the same 64-byte
-pieces (at an even start the version's half-word is programmed again with the data). 14 records
-written by the library give the same region (0 bytes differ), but not the same programs: the
+**W4. The SGOLD S66** (the stock S66 v34 traced the same way, 40 s): the same layout and the same
+entry and state programs, but the data's first byte (the version) is programmed alone first, a
+2-byte program of its half-word, then the rest of the record from the next byte on, in the same
+64-byte pieces (at an even start the version's half-word is programmed again with the data). 14
+records written by the library give the same region (0 bytes differ), but not the same programs: the
 library follows the S75 (W3), not the S66.
 
 ## R: reclaim (the stock's clean-up)
 
-Traced on an E71 v45 copy. The library filled partition 0 by rewriting 5436 +0x12 565 times, until
-the statistics check refused another write. At that point:
+Traced on an E71 v45 copy (`--trace FLASH*` with times) whose partition 0 the library had filled by
+rewriting 5436 +0x12 565 times, until the statistics check refused another write:
 - partition 0 had 0x6120 bytes free;
 - partition 1 was full (lowest entry at the data end, 0x1F000), with 61 valid records of 0x6120
   bytes.
 
-The stock's first EEFULL write at boot then reclaimed. Trace: `--trace FLASH*` with times, t in
-seconds from start.
+The stock's first EEFULL write at boot then reclaimed partition 1.
 
-**R1.** At t = 0.316 the stock sets the victim's header state to C0 (reclaiming). The victim was
-partition 1: not the partition with the most free space, but the one with dead space and the fewest
-valid bytes. This is the library's choice too (`sieeeprom_victim` in src/sieeeprom_check.c).
+**R1. The victim.** The stock sets the victim's header state to C0 (reclaiming). The victim is not
+the partition with the most free space, but the one with dead space and the fewest valid bytes. This
+is the library's choice too (`sieeeprom_victim` in src/sieeeprom_check.c).
 
-**R2.** The stock copies each valid record of the victim, starting from the victim's top entry and
-going down. It uses the W1 order with the victim's copy as the old one: the 00 follows each copy.
-This took t = 0.316–0.447 for the 61 records.
+**R2. The moves.** The stock copies each valid record of the victim, starting from the victim's top
+entry and going down. It uses the W1 order with the victim's copy as the old one: the 00 follows
+each copy.
 
-**R3.** Then, in order:
-1. The victim's header state word goes to 00000000 (t = 0.447).
-2. The 256 KiB block is erased (done 0.87 s later in the emulator's timing model).
+**R3. The erase.** Then, in order:
+1. The victim's header state word goes to 00000000.
+2. The 256 KiB block is erased (0.87 s in the emulator's timing model).
 3. A new header is written: state FC, then name and counter, then state F0.
 
 The new counter was 0xAD. The victim's was 0xAC and the other partition's was 0xAD, so "old + 1"
@@ -204,42 +214,58 @@ header onto the copy and compares the whole EEFULL region: 0 bytes differ.
 After the reclaim, the stock went on writing blocks into the fresh partition, because partition 0
 was then exactly full. The region checked clean after the emulator stopped.
 
-**R5. Out of scope.** In the same run, at t = 1.347, the stock programmed a byte inside a valid
-record in place: EEFULL 5261, data byte 0, FF to F0. It wrote a new copy of the block 40 ms later.
-The library never programs inside a valid record.
+**R5. In-place programs are out of scope.** In the same run the stock programmed a byte inside a
+valid record in place: EEFULL 5261, data byte 0, FF to F0. It wrote a new copy of the block 40 ms
+later. The library never programs inside a valid record.
 
 **R6. EELITE** is type 1 (S1) and is never reclaimed. When it is full, the library's writes return
 `SIEEEPROM_ERR_NOSPC`.
 
 ## M: what a power cut leaves, and the mount
 
-These are the stock mount's rules, from FFS_ScanAndMountPartition A0573218 (sieffs W4–W6):
+These are the stock mount's rules, from FFS_ScanAndMountPartition A0573218 (sieffs W2, W4–W6, B4).
+Each "fatal" is a phone that does not boot.
 
-- **The reclaiming partition.** The first pass skips it (A05735F4). Two reclaiming partitions are
-  fatal 0xb0.
-- **Duplicates.** At A05737A4, when an id is found again:
-  - A second duplicate in one mount is fatal 0xb2.
-  - A duplicate while a partition is reclaiming is fatal 0xb3.
-  - Otherwise the copy found later is programmed FFFFFF00. The copy kept is the first in mount
-    order: the reclaiming partition last, entries top-down.
+**M1. Mount order and duplicates.**
+- The first pass skips a partition that is being reclaimed (A05735F4); it is scanned last. Two
+  reclaiming partitions are fatal 0xb0.
+- When an id is found again in another partition or lower in the same one (A05737A4), the copy found
+  later is programmed FFFFFF00. **The copy kept is the first in mount order**: the reclaiming
+  partition last, entries top-down. The library's `sieeeprom_find` takes the same copy.
+- A second duplicate in one mount is fatal 0xb2. A duplicate while a partition is reclaiming is
+  fatal 0xb3.
+- A later copy inside the reclaiming partition is not counted as a duplicate: it is the old copy of
+  a finished move, and it is made obsolete.
 
-  FW89's old reader took the **last** valid copy. The library takes the first, as the stock does.
-- **Pending entries** (FC or F0) left by a cut:
-  - If they are in a normal partition, the stock clears them as sieffs W5 describes.
-  - If they are in the reclaiming partition, that is fatal 0xb4.
-  - If an interrupted move left two records of different sizes, that is fatal 0xa4.
-- **M3. The interrupted move** (A0573B48–A0573F8C): the entry left at FC or F0 is taken as the copy
-  of the first valid record in the reclaiming partition, and the mount finishes it in place. A data
-  unit can be programmed only once, so before the units are copied on the NSG layout's flash the
-  mount calls FUN_a05727fc (call at A0573E80). That routine copies the destination's 256 KiB block
-  to the scratch block 0x3F00000, erases the destination and writes it back without the unfinished
-  data.
-- **The last check.** FFS_RecalculateBlockStatistics must pass, or the mount stops with fatal 0x97
-  (sieffs W6).
+**M2. Pending entries** (FC or F0) left by a cut:
+- With no reclaim under way, the stock deletes the entry (sieffs W2). One at FC is filled with
+  zeros (FFFFFFFC, id 0, size 0, offset 0), then goes to FFFFFF3C and FFFFFF00. One at F0 goes to
+  FFFFFF30 and FFFFFF00.
+- A pending entry with any entry under it in its partition is fatal 0xb1.
+- A pending entry in the reclaiming partition is fatal 0xb4.
+
+**M3. The interrupted move** (A0573B48–A0573F8C): while a partition is being reclaimed, the entry
+left at FC or F0 is taken as the copy of the first valid record in the reclaiming partition, and the
+mount finishes it in place. Two records of different sizes are fatal 0xa4. A data unit can be
+programmed only once, so before the units are copied on the NSG layout's flash the mount calls
+FUN_a05727fc (call at A0573E80). That routine copies the destination's 256 KiB block to the scratch
+block 0x3F00000, erases the destination and writes it back without the unfinished data.
+
+**M4. The last check.** FFS_RecalculateBlockStatistics must pass, or the mount stops with fatal 0x97
+(sieffs W6): the partition with the most room must be able to take the valid records of the one a
+reclaim would take next. It applies to EEFULL when no partition is being reclaimed.
+
+### What sieeeprom_check reports
 
 `sieeeprom_check` reports `SIEEEPROM_ERR_CORRUPT` where the stock would stop, and
-`SIEEEPROM_ERR_REPAIR` where it would change something. `sieeeprom_repair` makes those changes the
-same way:
+`SIEEEPROM_ERR_REPAIR` where it would change something.
+
+One stop is missed: for an interrupted move whose sizes differ (0xa4, M3) it returns
+`SIEEEPROM_ERR_REPAIR`. `sieeeprom_repair` then refuses that move with `SIEEEPROM_ERR_CORRUPT`.
+
+### What sieeeprom_repair does
+
+It makes the stock's changes, in this order:
 1. It writes the rounded states back.
 2. It obsoletes the later duplicate.
 3. It clears pending entries. While a partition is being reclaimed it finishes the interrupted
@@ -248,34 +274,47 @@ same way:
    - with a torn unit the entry is deleted (states 30, 00) and the record is copied again below it.
      When what is left to move no longer fits then, `sieeeprom_repair` returns
      `SIEEEPROM_ERR_NOSPC` and leaves the move as it was: every block still reads.
-4. It finishes a reclaim.
-5. It formats an EEFULL partition left without a header.
+4. It finishes a reclaim. **This erases** the reclaimed partition.
+5. It formats an EEFULL partition left without a header. **This erases the partition, whatever it
+   holds.**
 
 Step 5 covers a cut between R3's header 00 and the new F0. The stock's mount formats such a
 partition with the counter half way between the lowest and the highest formatted one (sieffs W2,
-`FFS_FormatBlockHeader`), and so does the library.
+`FFS_FormatBlockHeader`), and so does the library. Neither looks at the records: a partition whose
+header was damaged in some other way loses its blocks too.
 
-The tests cut the power at every program and erase of an update, of a write that needs data units,
-of EELITE writes in both layouts, and of reclaims with inline records and with data units; for the
-reclaims also at every operation of the repair that follows. After every cut:
-- the stock's mount would not stop;
+Steps 4 and 5 need the `erase` callback. Without it, the function returns `SIEEEPROM_ERR_REPAIR`
+after the earlier steps have been programmed.
+
+### Power-cut tests
+
+The tests (`make test`) cut the power at every program and erase of:
+- an update, in both layouts;
+- a write that needs data units;
+- EELITE writes in both layouts;
+- NSG reclaims with inline records and with data units, and there also at every operation of the
+  repair that follows.
+
+After every cut:
+- the stock's mount would not stop, as `sieeeprom_check` models it;
 - the block reads as either its old or its new value;
 - `sieeeprom_repair` leaves a region that checks clean, with the same value;
 - a write then succeeds.
 
+An SG reclaim is tested without power cuts only.
+
 ## Survey
 
-Every EELITE and EEFULL region was checked with `build/sieeeprom check`: in the clean fullflash set,
-and in the owner's other dumps, which this repository does not name. That is 425 regions in both
-layouts and of both kinds. All check clean.
+`build/sieeeprom check` finds nothing to repair in 425 EELITE and EEFULL regions of real fullflash
+dumps, in both layouts and of both kinds.
 
-`make test-dumps` reads every valid block of the listed regions. On an in-memory copy, it then
-rewrites one block until reclaims happen and checks that every other block still reads the same.
-This passes for the E71, EL71, S68, C81, M81, S75, SL75, C75 and S66.
+`make test-dumps` reads every valid block of the regions you list. For a two-partition EEFULL it
+then rewrites one block of an in-memory copy until reclaims happen, and checks that every other
+block still reads the same. This passes for the E71, EL71, S68, C81, M81, S75, SL75, C75 and S66.
 
 ## Proposed Ghidra names (EL71 v45)
 
-The /EL71 program was used read-only, so these names were not applied:
+Suggested names for functions this page relies on that have none in the /EL71 program:
 
 | Address | Proposed name | Why |
 |---|---|---|

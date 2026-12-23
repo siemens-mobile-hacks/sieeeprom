@@ -71,7 +71,8 @@ typedef struct sieeeprom_flash {
 	const uint8_t *map;
 	int (*read)(void *ctx, uint32_t off, void *buf, uint32_t len);
 	/* Only clears bits. off and len are even and a program never crosses a 1 KiB boundary; a
-	 * program of 2 bytes is a state word (the stock's single-word program). 0 or negative. */
+	 * program of 2 bytes is a state word in NSG (the stock's single-word program); in SG it can be
+	 * a piece of data, and a state word is 4 bytes. 0 or negative. */
 	int (*program)(void *ctx, uint32_t off, const void *src, uint32_t len);
 	/* Erases [off, off + len): one whole partition. NULL: the library never erases. */
 	int (*erase)(void *ctx, uint32_t off, uint32_t len);
@@ -174,7 +175,8 @@ const uint8_t *sieeeprom_flat(const sieeeprom *ee, const sieeeprom_rec *r);
  * What the stock's next mount would do with the region, read only: counts later valid copies of
  * an id into ee->dups and ee->dup_id (the walk is quadratic in the entries). 0 when it would find
  * nothing to change, SIEEEPROM_ERR_REPAIR when it would repair something (sieeeprom_repair),
- * SIEEEPROM_ERR_CORRUPT when it would stop.
+ * SIEEEPROM_ERR_CORRUPT when it would stop, except at an interrupted move whose two records
+ * differ in size (0xa4): that gives SIEEEPROM_ERR_REPAIR too.
  */
 int sieeeprom_check(sieeeprom *ee);
 
@@ -194,7 +196,9 @@ bool sieeeprom_reclaimable(const sieeeprom *ee, unsigned part, uint32_t extra);
 
 /* A new copy of a block, planned on the region as it is (sieeeprom_plan_*), then programmed
  * (sieeeprom_apply). The ranges it programs: [fit_lo, entry + slot) of the index, [head_off,
- * head_off + head_units) of the data area, and the old copy's state word at old_entry. */
+ * head_off + head_units) of the data area (SG: [head_off, head_off + head_len) widened to even
+ * offsets, the neighbour bytes programmed as they are), and the old copy's state word at
+ * old_entry. */
 typedef struct sieeeprom_plan {
 	uint32_t id; /* the id as stored: EEFULL's less 5000, ELKA EELITE's with its version */
 	uint32_t size;
@@ -239,7 +243,8 @@ int sieeeprom_plan_update(const sieeeprom *ee, uint32_t id, uint32_t pos, const 
  * Programs a plan in the stock's order (doc/format.md W1): the entry allocated, its fields,
  * writing, the data, valid, then the old copy obsolete; reads the record back and opens the
  * region again (ee is updated). A cut at any point leaves what the stock's mount resolves.
- * 0, SIEEEPROM_ERR_IO (stopped there) or SIEEEPROM_ERR_VERIFY.
+ * 0, SIEEEPROM_ERR_PARAM (NSG data units without a work buffer), SIEEEPROM_ERR_DIRTY (a torn data
+ * unit), SIEEEPROM_ERR_IO (stopped there) or SIEEEPROM_ERR_VERIFY.
  */
 int sieeeprom_apply(sieeeprom *ee, const sieeeprom_plan *p);
 

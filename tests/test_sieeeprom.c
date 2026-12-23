@@ -544,7 +544,7 @@ static void test_cuts(void) {
 	CHECK_INT(sieeeprom_check(&e.ee), 0);
 	nor_free(&e.n);
 
-	/* ELKA EELITE: an inline block replaced by one with a whole 1 KiB unit and a 6-byte tail. */
+	/* ELKA EELITE: an inline block replaced by one of 1030 bytes, two whole 1 KiB units. */
 	make(&e, SIEEEPROM_EELITE, SIEEEPROM_NSG, 1, true);
 	CHECK_INT(sieeeprom_write(&e.ee, 67, 1, oldv, 16, false), 0);
 	cut_test("nsg eelite", &e, 67, oldv, 16, 1, newv, 1030, 2, op_lite);
